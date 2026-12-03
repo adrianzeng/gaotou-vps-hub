@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Gaotou VPS Hub · 多机运维与网络隧道面板</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Gaotou VPS Hub</h1>
+        <p class="subtitle">AI 通过 MCP 干活 · 人类看面板掌握全局（仅本机 127.0.0.1 可访问）</p>
+      </div>
+      <div class="topbar-actions">
+        <span id="overall-badge" class="badge badge-neutral">载入中...</span>
+        <button id="btn-toggle-ip-mask" class="btn" title="全局隐藏所有 IP 后两位，方便截图分享">👁 隐藏 IP</button>
+        <button id="btn-onboard" class="btn btn-primary">+ 连接 / 部署新机</button>
+        <button id="btn-import-desktop" class="btn">读取桌面部署文件</button>
+        <button id="btn-check-all" class="btn">全部体检</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- 实时任务进度条 -->
+      <section id="progress-banner" class="banner progress-banner hidden">
+        <span class="spinner"></span>
+        <span id="progress-text">正在执行任务...</span>
+      </section>
+
+      <!-- 未纳管 SSH 书签提示条 -->
+      <section id="unmanaged-banner" class="banner hidden"></section>
+
+      <!-- 本机当前出口 IP 卡片（纯浏览器直连 card.net.coffee，仅测本机实际出口） -->
+      <section class="section">
+        <div class="section-head">
+          <h2>本机当前出口 IP 卡片（验证本机代理是否生效）</h2>
+          <div class="coffee-controls">
+            <label class="hint">
+              风格：
+              <select id="coffee-style-select" class="select-sm"></select>
+            </label>
+            <label class="hint">
+              贴图：
+              <select id="coffee-sticker-select" class="select-sm"></select>
+            </label>
+            <button id="btn-random-coffee" class="btn">🎲 随机搭配</button>
+            <button id="btn-refresh-coffee" class="btn">刷新卡片</button>
+            <a class="btn btn-primary" href="https://ip.net.coffee/claude/" target="_blank" rel="noopener noreferrer">
+              本机完整防泄露 & AI 检测 →
+            </a>
+          </div>
+        </div>
+        <div class="coffee-embed-wrap">
+          <div class="coffee-img-box">
+            <a id="coffee-embed-link" href="https://ip.net.coffee/claude/" target="_blank" rel="noopener noreferrer" title="点击跳转 ip.net.coffee/claude/ 做本机 WebRTC / DNS / Claude 检测">
+              <img id="coffee-embed-img" alt="本机当前出口 IP 信息卡片" />
+            </a>
+            <div id="coffee-privacy-mask" class="coffee-privacy-mask hidden">
+              <span>🙈 隐私截图模式已开启 · 已遮罩外部 IP 卡片</span>
+            </div>
+          </div>
+          <div id="coffee-fallback" class="coffee-fallback hidden">
+            <strong>本机浏览器无法加载 card.net.coffee（代理告警）</strong>
+            <span id="coffee-fallback-reason">这说明你当前电脑未开启海外代理、节点已断开，或 card.net.coffee 走了直连被阻断。请检查本机 Clash 节点与规则后点击「刷新卡片」。</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 上半区：单机状态卡片（含 3x-ui 专业遥测仪表盘） -->
+      <section class="section">
+        <div class="section-head">
+          <h2>一、单机状态与实时监视面板</h2>
+          <div class="coffee-controls">
+            <label class="checkbox-row hint">
+              <input id="chk-auto-poll" type="checkbox" checked />
+              <span>每 5 秒自动采集实时曲线</span>
+            </label>
+          </div>
+        </div>
+        <div id="servers-grid" class="grid-single-col"></div>
+      </section>
+
+      <!-- 下半区：链式代理网络拓扑总览 -->
+      <section class="section">
+        <div class="section-head">
+          <h2>二、链式代理网络拓扑总览</h2>
+          <div class="coffee-controls">
+            <span class="hint">入口中转 → 出口落地全程加密转发，电脑与手机一键导入即可使用</span>
+            <button id="btn-new-chain" class="btn btn-primary">+ 新建链式代理</button>
+          </div>
+        </div>
+        <div id="chains-list" class="chains"></div>
+      </section>
+    </main>
+
+    <!-- 新建链式代理弹窗 -->
+    <dialog id="chain-dialog" class="dialog dialog-lg">
+      <form id="chain-form" method="dialog">
+        <h3>新建链式代理（中转机 → 落地机）</h3>
+        <p class="hint">落地机无需改动，自动打通中转机转发通道，并把电脑/手机可用的导入链接保存到桌面。</p>
+        <label>链路名称（英文/数字/连字符）<input name="name" required value="hk-to-us" placeholder="例如 hk-to-us" /></label>
+        <div class="row-2">
+          <label>中转入口机<select name="relayAlias" id="chain-relay-select" required></select></label>
+          <label>落地出口机<select name="landingAlias" id="chain-landing-select" required></select></label>
+        </div>
+        <div class="row-2">
+          <label>中转入口端口<input name="relayPort" type="number" value="10443" min="1024" max="65535" /></label>
+          <label>落地目标端口（默认 443）<input name="landingPort" type="number" value="443" min="1" max="65535" /></label>
+        </div>
+        <div id="chain-error" class="form-error hidden"></div>
+        <div class="dialog-actions">
+          <button type="button" id="btn-cancel-chain" class="btn">取消</button>
+          <button type="submit" id="btn-submit-chain" class="btn btn-primary">一键配置并导出节点</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 首次连接 / 一键部署弹窗 -->
+    <dialog id="onboard-dialog" class="dialog dialog-lg">
+      <form id="onboard-form" method="dialog">
+        <h3>首次连接 / 一站式部署新服务器</h3>
+        <p class="hint">从空白 VPS 开始，填完即可自动建立 SSH 免密并纳管；密码仅写入用完即焚临时文件，绝不落盘。</p>
+        <div class="row-2">
+          <label>SSH 别名（英文字母开头）<input name="alias" required placeholder="例如 us-node-01" /></label>
+          <label>服务器公网 IPv4<input name="host" required placeholder="例如 203.0.113.10" /></label>
+        </div>
+        <div class="row-2">
+          <label>SSH 端口<input name="port" type="number" value="22" min="1" max="65535" /></label>
+          <label>SSH 用户名<input name="user" value="root" /></label>
+        </div>
+        <label>初始 root 密码（推荐，用完即焚）<input name="password" type="password" placeholder="粘贴云厂商后台初始密码" /></label>
+        <div class="row-2">
+          <label>服务商<input name="provider" placeholder="例如 英云 / 搬瓦工" /></label>
+          <label>
+            角色
+            <select name="role">
+              <option value="direct">直连节点</option>
+              <option value="relay">中转入口机</option>
+              <option value="landing">双 ISP 落地机</option>
+            </select>
+          </label>
+        </div>
+        <div class="row-3">
+          <label>每月续费日<input name="billingDay" type="number" min="1" max="31" placeholder="6" /></label>
+          <label>流量重置日<input name="resetDay" type="number" min="1" max="31" placeholder="6" /></label>
+          <label>月流量配额(GB)<input name="quotaGb" type="number" min="1" placeholder="1000" /></label>
+        </div>
+        <label class="checkbox-row">
+          <input name="autoDeploy" type="checkbox" checked />
+          <span>连上 SSH 后，顺便一键运行 <strong>gaotou-ai-vps</strong> 完整部署并自动读取桌面文件与 3x-ui 状态</span>
+        </label>
+        <label class="checkbox-row">
+          <input name="withHy2" type="checkbox" />
+          <span>同时开启 Hysteria2 抗丢包节点（可选）</span>
+        </label>
+        <div id="onboard-error" class="form-error hidden"></div>
+        <div class="dialog-actions">
+          <button type="button" id="btn-cancel-onboard" class="btn">取消</button>
+          <button type="submit" id="btn-submit-onboard" class="btn btn-primary">开始连接并配置</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 编辑元数据弹窗 -->
+    <dialog id="edit-dialog" class="dialog">
+      <form id="edit-form" method="dialog">
+        <h3 id="edit-title">编辑服务器元数据</h3>
+        <input type="hidden" name="alias" />
+        <label>服务商<input name="provider" placeholder="例如：英云 / 搬瓦工" /></label>
+        <label>
+          角色
+          <select name="role">
+            <option value="direct">直连节点</option>
+            <option value="relay">中转入口机</option>
+            <option value="landing">双 ISP 落地机</option>
+          </select>
+        </label>
+        <div class="row-2">
+          <label>每月续费日 (1-31)<input name="billingDay" type="number" min="1" max="31" /></label>
+          <label>流量重置日 (1-31)<input name="resetDay" type="number" min="1" max="31" /></label>
+        </div>
+        <label>月流量配额 (GB)<input name="quotaGb" type="number" min="1" step="1" placeholder="例如 1000" /></label>
+        <label>3x-ui 面板地址（自动识别，也可手动覆盖）<input name="panelUrl" type="url" placeholder="https://IP:53998/..." /></label>
+        <div class="dialog-actions">
+          <button type="button" id="btn-cancel-edit" class="btn">取消</button>
+          <button type="submit" class="btn btn-primary">保存</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast hidden"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

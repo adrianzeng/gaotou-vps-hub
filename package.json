@@ -1,0 +1,30 @@
+{
+  "name": "gaotou-vps-hub",
+  "version": "1.0.0",
+  "description": "面向跨境电商、外贸出海与海外 AI 办公的多机运维与网络隧道可视化中枢（MCP-Ready · gaotou-ai-vps 官方姊妹篇）",
+  "type": "module",
+  "bin": {
+    "gaotou-vps-hub": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "start:web": "node dist/index.js --web-only",
+    "start:mcp": "node dist/index.js --mcp-only",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}
