@@ -137,22 +137,22 @@ echo "AI_GEMINI=$AI_GEMINI"
         }
       : undefined;
   const srv = store.getServer(alias);
-  const isRelayOnly = srv?.role === "relay" || kv.XUI_INSTALLED !== "1";
+  const isRelay = srv?.role === "relay";
+  const hasXui = kv.XUI_INSTALLED === "1";
   const ipFwdOk = kv.IP_FWD === "1";
   const nftRules = Number.parseInt(kv.NFT_RULES || "0", 10);
   const issues: string[] = [];
 
-  if (isRelayOnly) {
+  if (isRelay) {
     if (!ipFwdOk) {
       issues.push("中转机内核转发未开启（net.ipv4.ip_forward=0）");
     }
     if (nftRules <= 0) {
       issues.push("中转机尚未配置链式转发规则");
     }
-  } else {
-    if (kv.XUI_ACTIVE && kv.XUI_ACTIVE !== "active") {
-      issues.push(`x-ui 服务状态异常: ${kv.XUI_ACTIVE}`);
-    }
+  }
+  if (hasXui && kv.XUI_ACTIVE && kv.XUI_ACTIVE !== "active") {
+    issues.push(`x-ui 服务状态异常: ${kv.XUI_ACTIVE}`);
   }
   if (certDaysLeft !== undefined && certDaysLeft <= 1) {
     issues.push(`IP 证书即将过期（剩余 ${certDaysLeft} 天）`);
@@ -161,7 +161,8 @@ echo "AI_GEMINI=$AI_GEMINI"
   let passCount: number | undefined;
   let totalCount: number | undefined;
 
-  if (deep && !isRelayOnly) {
+  // 中转机的 2096 端口托管链式订阅，不跑 gaotou-ai-vps 的 sub 阶段，全量验收不适用
+  if (deep && hasXui && !isRelay) {
     const remoteSh = resolveGaotouRemoteScript();
     const res = await runBashFile(remoteSh, [alias, "verify", "--full"], 90_000);
     const parsed = parseVerifyOutput(res.stdout);
@@ -175,22 +176,21 @@ echo "AI_GEMINI=$AI_GEMINI"
 
   let status: HealthStatus = "healthy";
   if (issues.length > 0) {
-    const fatal = isRelayOnly
-      ? !ipFwdOk
-      : kv.XUI_ACTIVE !== "active" || (deep && (passCount ?? 0) < (totalCount ?? 0));
+    const fatal =
+      (isRelay && !ipFwdOk) ||
+      (hasXui && kv.XUI_ACTIVE !== "active") ||
+      (deep && (passCount ?? 0) < (totalCount ?? 0));
     status = fatal ? "error" : "warning";
   }
 
   const summary =
-    deep && !isRelayOnly && totalCount
+    deep && totalCount
       ? `深度体检 ${passCount}/${totalCount} 通过`
-      : isRelayOnly
-        ? status === "healthy"
-          ? `中转机正常（已激活 ${nftRules} 条转发规则 · 出口 ${exitIp ?? "未知"}）`
-          : issues[0]
-        : status === "healthy"
-          ? `服务正常（出口 ${exitIp ?? "未知"}）`
-          : issues[0];
+      : status !== "healthy"
+        ? issues[0]
+        : isRelay
+          ? `中转机正常（已激活 ${nftRules} 条转发规则${hasXui ? " · 本机直出节点运行中" : ""} · 出口 ${exitIp ?? "未知"}）`
+          : `服务正常（出口 ${exitIp ?? "未知"}）`;
 
   const snapshot: HealthSnapshot = {
     status,

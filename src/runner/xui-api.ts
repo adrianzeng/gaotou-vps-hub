@@ -152,7 +152,8 @@ interface RawXuiStatus {
 
 export async function fetchNativeLinuxTelemetry(
   store: HubStore,
-  alias: string
+  alias: string,
+  persist = true
 ): Promise<XuiLiveSnapshot> {
   if (!isValidAlias(alias)) throw new Error(`非法 SSH 别名: ${alias}`);
 
@@ -285,7 +286,7 @@ PY
     throw new Error("未收到有效的系统遥测 JSON");
   }
   const raw = JSON.parse(jsonLine) as Omit<XuiLiveSnapshot, "fetchedAt" | "history">;
-  const prevHistory = store.getServer(alias)?.xuiLive?.history || [];
+  const prevHistory = persist ? store.getServer(alias)?.xuiLive?.history || [] : [];
   const nextPoint: TelemetryPoint = {
     ts: Date.now(),
     cpu: raw.cpuPercent ?? 0,
@@ -301,7 +302,9 @@ PY
     fetchedAt: new Date().toISOString(),
     history: [...prevHistory, nextPoint].slice(-30),
   };
-  store.upsertServer({ alias, xuiLive: snapshot });
+  if (persist) {
+    store.upsertServer({ alias, xuiLive: snapshot });
+  }
   return snapshot;
 }
 
@@ -310,9 +313,7 @@ export async function fetchXuiLiveSnapshot(
   alias: string
 ): Promise<XuiLiveSnapshot> {
   const srv = store.getServer(alias);
-  if (srv?.role === "relay" && !srv.panelUrl) {
-    return fetchNativeLinuxTelemetry(store, alias);
-  }
+  const isRelay = srv?.role === "relay";
   let inboundsRaw: RawXuiInbound[];
   let statusRaw: RawXuiStatus;
   try {
@@ -338,6 +339,14 @@ export async function fetchXuiLiveSnapshot(
     downBytes: Number(ib.down || 0),
     clientCount: Array.isArray(ib.clientStats) ? ib.clientStats.length : 0,
   }));
+
+  if (isRelay) {
+    // 中转机同时装了 3x-ui：nftables 转发规则仍需在面板可见
+    const native = await fetchNativeLinuxTelemetry(store, alias, false).catch(() => null);
+    if (native?.inbounds) {
+      inbounds.push(...native.inbounds);
+    }
+  }
 
   const cpuPercent =
     typeof statusRaw?.cpu === "number" ? Math.round(statusRaw.cpu * 10) / 10 : undefined;

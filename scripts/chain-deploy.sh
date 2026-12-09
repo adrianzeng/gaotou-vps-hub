@@ -526,11 +526,12 @@ PY
     done
     [ "${#UPLOADED[@]}" -ge 2 ] || { echo "有效单链 YAML 不足 2 份，跳过合并" >&2; exit 0; }
 
-    ssh "${SSH_OPTS[@]}" "$RELAY" "python3 - $(printf '%q ' "$RELAY" "$RELAY_IP" "${UPLOADED[@]}")" > "$TMP_DIR/merge_result.json" <<'PY'
-import json, os, pathlib, secrets, sys, yaml
+    ssh "${SSH_OPTS[@]}" "$RELAY" "python3 - $(printf '%q ' "$RELAY" "$RELAY_IP" "$NAMES" "${UPLOADED[@]}")" > "$TMP_DIR/merge_result.json" <<'PY'
+import base64, json, os, pathlib, secrets, sqlite3, sys, urllib.parse, yaml
 
-RELAY, RELAY_IP = sys.argv[1], sys.argv[2]
-files = [pathlib.Path(p) for p in sys.argv[3:]]
+RELAY, RELAY_IP, NAMES_CSV = sys.argv[1], sys.argv[2], sys.argv[3]
+CHAIN_NAMES = [x for x in NAMES_CSV.split(",") if x]
+files = [pathlib.Path(p) for p in sys.argv[4:]]
 docs = []
 for f in files:
     if f.exists():
@@ -563,6 +564,70 @@ for d in docs:
         if isinstance(item, dict) and item.get("name") and item["name"] not in fallback_order:
             fallback_order.append(item["name"])
 
+def relay_direct_proxies():
+    """中转机本机 3x-ui 的 Reality 443 入站 → 中转地直出节点。"""
+    db_path = pathlib.Path("/etc/x-ui/x-ui.db")
+    if not db_path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        row = conn.execute(
+            "SELECT settings, stream_settings FROM inbounds WHERE port = 443 AND protocol = 'vless' AND enable = 1 LIMIT 1"
+        ).fetchone()
+        conn.close()
+    except sqlite3.Error:
+        return []
+    if not row:
+        return []
+    settings = json.loads(row[0] or "{}")
+    stream = json.loads(row[1] or "{}")
+    rs = stream.get("realitySettings") or {}
+    inner = rs.get("settings") or {}
+    pbk = inner.get("publicKey") or ""
+    clients = [c for c in (settings.get("clients") or []) if c.get("enable", True) and c.get("id")]
+    if stream.get("security") != "reality" or not pbk or not clients:
+        return []
+    client = next((c for c in clients if c.get("flow")), clients[0])
+    return [{
+        "name": f"HK-{RELAY}-Reality",
+        "type": "vless",
+        "server": RELAY_IP,
+        "port": 443,
+        "uuid": client["id"],
+        "network": "tcp",
+        "tls": True,
+        "udp": True,
+        "flow": client.get("flow") or "xtls-rprx-vision",
+        "servername": inner.get("serverName") or RELAY_IP,
+        "client-fingerprint": inner.get("fingerprint") or "chrome",
+        "reality-opts": {"public-key": pbk, "short-id": (rs.get("shortIds") or [""])[0]},
+    }]
+
+
+def mobile_uri(p):
+    if p.get("type") != "vless" or not p.get("uuid") or not p.get("server"):
+        return ""
+    q = {"type": p.get("network") or "tcp", "encryption": "none", "fp": p.get("client-fingerprint") or "chrome"}
+    if p.get("reality-opts"):
+        q.update({
+            "security": "reality",
+            "pbk": p["reality-opts"].get("public-key", ""),
+            "sid": p["reality-opts"].get("short-id", ""),
+            "sni": p.get("servername") or p["server"],
+        })
+    elif p.get("tls"):
+        q.update({"security": "tls", "sni": p.get("servername") or p["server"]})
+    else:
+        q["security"] = "none"
+    return f"vless://{p['uuid']}@{p['server']}:{p['port']}?{urllib.parse.urlencode(q)}#{urllib.parse.quote(str(p['name']))}"
+
+
+# 中转地直出只能进 PROXY-代理 手选：香港 IP 会被 Claude / OpenAI 锁区，
+# 放进 AI 组或自动切换组会在美国机抖动时把 AI 流量切去香港。
+hk_proxies = relay_direct_proxies()
+hk_names = [p["name"] for p in hk_proxies]
+base["proxies"] = base["proxies"] + hk_proxies
+
 for g in base.get("proxy-groups") or []:
     if not isinstance(g, dict):
         continue
@@ -575,36 +640,53 @@ for g in base.get("proxy-groups") or []:
         existing = list(g.get("proxies") or [])
         auto_names = [x for x in existing if "AUTO" in str(x).upper()]
         has_direct = "DIRECT" in existing
-        next_list = auto_names + final_names + (["DIRECT"] if has_direct else [])
+        next_list = auto_names + final_names + (hk_names if gname == "PROXY-代理" else [])
+        if has_direct:
+            next_list.append("DIRECT")
         seen = set()
         g["proxies"] = [x for x in next_list if not (x in seen or seen.add(x))]
 
 merged_yaml = yaml.safe_dump(base, allow_unicode=True, sort_keys=False)
 yaml.safe_load(merged_yaml)
 
+uris = [u for u in (mobile_uri(p) for p in base["proxies"]) if u]
+sub_b64 = base64.b64encode(("\n".join(uris) + "\n").encode("utf-8")).decode("ascii") if uris else ""
+
 state_dir = pathlib.Path("/etc/gaotou-chain")
 state_dir.mkdir(parents=True, exist_ok=True)
 tok_file = state_dir / "tokens.json"
 tokens = json.loads(tok_file.read_text(encoding="utf-8")) if tok_file.exists() else {}
 key = f"multi-{RELAY}"
-token = tokens.get(key) or secrets.token_urlsafe(24).replace("-", "").replace("_", "")[:32]
-tokens[key] = token
+tokens[key] = tokens.get(key) or secrets.token_urlsafe(24).replace("-", "").replace("_", "")[:32]
+# 旧合集 key（非单链）同步刷新，用户现有 Clash 链接无需更换
+targets = [(key, tokens[key])]
+for k, v in tokens.items():
+    if k != key and k not in CHAIN_NAMES and (pathlib.Path("/var/www/gaotou-chain") / v).is_dir():
+        targets.append((k, v))
 tok_file.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
 os.chmod(tok_file, 0o600)
 
 clash_url = ""
+mobile_url = ""
 cert_file = pathlib.Path(f"/etc/letsencrypt/live/{RELAY_IP}/fullchain.pem")
 if cert_file.exists():
-    web_dir = pathlib.Path("/var/www/gaotou-chain") / token
-    web_dir.mkdir(parents=True, exist_ok=True)
-    (web_dir / "clash.yaml").write_text(merged_yaml, encoding="utf-8")
-    os.chmod(web_dir, 0o755)
-    os.chmod(web_dir / "clash.yaml", 0o644)
-    clash_url = f"https://{RELAY_IP}:2096/sub/{token}/clash.yaml"
+    for _, tok in targets:
+        web_dir = pathlib.Path("/var/www/gaotou-chain") / tok
+        web_dir.mkdir(parents=True, exist_ok=True)
+        (web_dir / "clash.yaml").write_text(merged_yaml, encoding="utf-8")
+        os.chmod(web_dir, 0o755)
+        os.chmod(web_dir / "clash.yaml", 0o644)
+        if sub_b64:
+            (web_dir / "sub").write_text(sub_b64, encoding="utf-8")
+            os.chmod(web_dir / "sub", 0o644)
+    clash_url = f"https://{RELAY_IP}:2096/sub/{tokens[key]}/clash.yaml"
+    mobile_url = f"https://{RELAY_IP}:2096/sub/{tokens[key]}/sub"
 
 print(json.dumps({
     "clash_url": clash_url,
-    "proxy_names": final_names,
+    "mobile_url": mobile_url,
+    "proxy_names": final_names + hk_names,
+    "hk_names": hk_names,
     "fallback_order": fallback_order,
     "yaml": merged_yaml,
 }))
@@ -625,11 +707,12 @@ PY
       ];
       if (r.clash_url) {
         lines.push(
-          "## 一键导入 Clash Verge Rev（挂在中转机，国内直连秒开）",
+          "## 一键导入（挂在中转机，国内直连秒开）",
           "",
           "| 适用客户端 | 正规 HTTPS 订阅地址（直接粘贴导入） |",
           "| --- | --- |",
           `| **电脑 Clash Verge Rev / Mihomo** | \`${r.clash_url}\` |`,
+          `| **iPhone Shadowrocket（小火箭）** | \`${r.mobile_url}\` |`,
           ""
         );
       }
@@ -637,7 +720,19 @@ PY
         `## 内置 ${r.proxy_names.length} 个节点（可在 PROXY-代理 中自由手选）`,
         "",
         ...r.proxy_names.map((n, i) => `${i + 1}. \`${n}\``),
-        "",
+        ""
+      );
+      if (r.hk_names && r.hk_names.length > 0) {
+        lines.push(
+          "## 中转地直出节点（仅在 PROXY-代理 里手动选）",
+          "",
+          `${r.hk_names.map((n) => `\`${n}\``).join("、")} 的出口就是中转机本机 IP。`,
+          "",
+          "> 香港 IP 会被 Claude / OpenAI 锁区，所以该节点**不会**出现在 `AI-人工智能` 和 `AUTO-自动切换` 里，AI 流量不会误走香港。",
+          ""
+        );
+      }
+      lines.push(
         "## 安全故障切换顺序（AUTO-自动切换 · Fallback 模式，不乱跳 IP）",
         "",
         `\`${r.fallback_order.join(" → ")}\``,
