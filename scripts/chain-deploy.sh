@@ -8,7 +8,7 @@ set -euo pipefail
 ACTION="${1:?用法: chain-deploy.sh <create|delete|test|merge> [参数]}"
 shift
 
-NAME="" NAMES="" RELAY="" LANDING="" PROTOCOL="vless" RELAY_PORT="" LANDING_PORT=""
+NAME="" NAMES="" RELAY="" LANDING="" PROTOCOL="vless" RELAY_PORT="" LANDING_PORT="" ONLY="" HEALTH_URL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) NAME="$2"; shift 2 ;;
@@ -18,6 +18,8 @@ while [ $# -gt 0 ]; do
     --protocol) PROTOCOL="$2"; shift 2 ;;
     --relay-port) RELAY_PORT="$2"; shift 2 ;;
     --landing-port) LANDING_PORT="$2"; shift 2 ;;
+    --only) ONLY="$2"; shift 2 ;;
+    --health-url) HEALTH_URL="$2"; shift 2 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
 done
@@ -449,8 +451,10 @@ if sh(["nft", "list", "table", "ip", "gaotou_chain"]).returncode == 0:
     with open("/etc/nftables.d/gaotou-chain.nft", "w", encoding="utf-8") as f:
         f.write("table ip gaotou_chain\nflush table ip gaotou_chain\n" + dump)
 if RELAY_PORT and shutil.which("ufw"):
-    sh(["ufw", "delete", "allow", f"{RELAY_PORT}/tcp"])
-    sh(["ufw", "delete", "allow", f"{RELAY_PORT}/udp"])
+    remaining_chain = sh(["nft", "list", "table", "ip", "gaotou_chain"]).stdout
+    if f"dport {RELAY_PORT} " not in remaining_chain:
+        sh(["ufw", "delete", "allow", f"{RELAY_PORT}/tcp"])
+        sh(["ufw", "delete", "allow", f"{RELAY_PORT}/udp"])
 
 # Clean up hosted subscription directory for this chain
 tok_file = pathlib.Path("/etc/gaotou-chain/tokens.json")
@@ -526,12 +530,12 @@ PY
     done
     [ "${#UPLOADED[@]}" -ge 2 ] || { echo "有效单链 YAML 不足 2 份，跳过合并" >&2; exit 0; }
 
-    ssh "${SSH_OPTS[@]}" "$RELAY" "python3 - $(printf '%q ' "$RELAY" "$RELAY_IP" "$NAMES" "${UPLOADED[@]}")" > "$TMP_DIR/merge_result.json" <<'PY'
+    ssh "${SSH_OPTS[@]}" "$RELAY" "python3 - $(printf '%q ' "$RELAY" "$RELAY_IP" "$NAMES" "$ONLY" "$HEALTH_URL" "${UPLOADED[@]}")" > "$TMP_DIR/merge_result.json" <<'PY'
 import base64, json, os, pathlib, secrets, sqlite3, sys, urllib.parse, yaml
 
-RELAY, RELAY_IP, NAMES_CSV = sys.argv[1], sys.argv[2], sys.argv[3]
+RELAY, RELAY_IP, NAMES_CSV, ONLY_CSV, HEALTH_URL = sys.argv[1:6]
 CHAIN_NAMES = [x for x in NAMES_CSV.split(",") if x]
-files = [pathlib.Path(p) for p in sys.argv[4:]]
+files = [pathlib.Path(p) for p in sys.argv[6:]]
 docs = []
 for f in files:
     if f.exists():
@@ -628,23 +632,79 @@ hk_proxies = relay_direct_proxies()
 hk_names = [p["name"] for p in hk_proxies]
 base["proxies"] = base["proxies"] + hk_proxies
 
+# --only：只保留指定节点（用于把合集收敛成"纯直出"订阅）
+if ONLY_CSV:
+    keep = {x for x in ONLY_CSV.split(",") if x}
+    base["proxies"] = [p for p in base["proxies"] if p.get("name") in keep]
+    final_names = [n for n in final_names if n in keep]
+    hk_names = [n for n in hk_names if n in keep]
+    fallback_order = [n for n in fallback_order if n in keep]
+    if not base["proxies"]:
+        sys.exit("ONLY_FILTER_EMPTY")
+
+strict_ai_groups = {"AI-人工智能", "GOOGLE-谷歌", "OPS-外贸独立站"}
+auto_fallback_name = "AUTO-兜底切换"
+new_groups = []
+has_fallback_group = bool(hk_names)
+base_auto_url = HEALTH_URL or "https://cp.cloudflare.com/generate_204"
+
 for g in base.get("proxy-groups") or []:
     if not isinstance(g, dict):
         continue
     gtype = g.get("type")
     gname = str(g.get("name") or "")
+    if gname == auto_fallback_name:
+        continue
     if gtype == "fallback" or "AUTO" in gname.upper():
         g["type"] = "fallback"
-        g["proxies"] = fallback_order
+        g["proxies"] = list(fallback_order)
+        g["interval"] = 30
+        if HEALTH_URL:
+            g["url"] = HEALTH_URL
+        new_groups.append(g)
+        if has_fallback_group and gname == "AUTO-自动切换":
+            fb_proxies = []
+            for x in list(fallback_order) + list(hk_names):
+                if x not in fb_proxies:
+                    fb_proxies.append(x)
+            new_groups.append({
+                "name": auto_fallback_name,
+                "type": "fallback",
+                "proxies": fb_proxies,
+                "url": g.get("url") or base_auto_url,
+                "interval": 30,
+                "lazy": True,
+            })
     elif gtype == "select":
         existing = list(g.get("proxies") or [])
-        auto_names = [x for x in existing if "AUTO" in str(x).upper()]
+        auto_names = [x for x in existing if "AUTO" in str(x).upper() and x != auto_fallback_name]
         has_direct = "DIRECT" in existing
-        next_list = auto_names + final_names + (hk_names if gname == "PROXY-代理" else [])
+        if has_fallback_group and gname not in strict_ai_groups:
+            lead = [auto_fallback_name] + auto_names
+        else:
+            lead = auto_names
+        next_list = lead + final_names + (hk_names if gname == "PROXY-代理" else [])
         if has_direct:
             next_list.append("DIRECT")
         seen = set()
         g["proxies"] = [x for x in next_list if not (x in seen or seen.add(x))]
+        if HEALTH_URL:
+            g["url"] = HEALTH_URL
+        new_groups.append(g)
+    else:
+        if HEALTH_URL:
+            g["url"] = HEALTH_URL
+        new_groups.append(g)
+
+base["proxy-groups"] = new_groups
+
+# 补齐 Antigravity 漏网域名，避免落进 GOOGLE-谷歌
+rules_list = list(base.get("rules") or [])
+for extra_rule in ("DOMAIN-KEYWORD,jetski,AI-人工智能", "DOMAIN-KEYWORD,cloudcode,AI-人工智能"):
+    if extra_rule not in rules_list:
+        idx = next((i + 1 for i, r in enumerate(rules_list) if "antigravity" in str(r).lower()), 0)
+        rules_list.insert(idx, extra_rule)
+base["rules"] = rules_list
 
 merged_yaml = yaml.safe_dump(base, allow_unicode=True, sort_keys=False)
 yaml.safe_load(merged_yaml)

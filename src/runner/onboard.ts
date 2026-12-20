@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { isValidAlias } from "../store/ssh-config.js";
@@ -52,8 +53,11 @@ export async function onboardServer(
   if (!isValidAlias(alias)) {
     throw new Error("别名只能用字母、数字、点、连字符或下划线，且以字母开头");
   }
-  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) {
+  if (!net.isIPv4(host)) {
     throw new Error("请输入合法的服务器公网 IPv4 地址");
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("SSH 端口必须是 1-65535 之间的整数");
   }
   if (!input.password && !input.keyPath) {
     throw new Error("请提供服务器初始密码或本机私钥路径");

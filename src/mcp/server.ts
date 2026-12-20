@@ -9,6 +9,7 @@ import {
   exportDirectDesktopFile,
 } from "../runner/direct.js";
 import { manageChain, testChain } from "../runner/chain.js";
+import { exportIncidentWindow } from "../runner/komari.js";
 
 function jsonResult(data: unknown) {
   return {
@@ -133,13 +134,13 @@ export function createHubMcpServer(store: HubStore): McpServer {
   // 5. manage_chain
   server.tool(
     "manage_chain",
-    "创建、更新或删除服务端转发链式隧道（模式 B：中转机 → 落地机），自动在落地机配置强认证入站与仅放行中转机 IP 的防火墙白名单。",
+    "创建、更新或删除服务端转发链式隧道（模式 B：中转机 → 落地机，固定基于现有 VLESS 入站转发），自动写入中转防泄露规则。",
     {
       action: z.enum(["create", "update", "delete"]).describe("操作类型"),
       name: z.string().describe("链路名称（字母、数字、连字符、下划线）"),
       relay_alias: z.string().describe("中转机 SSH 别名"),
       landing_alias: z.string().describe("落地机 SSH 别名"),
-      protocol: z.enum(["vless", "ss", "socks5"]).optional().describe("落地协议，默认 socks5"),
+      protocol: z.enum(["vless"]).optional().describe("落地协议（当前脚本仅实现 vless）"),
       relay_port: z.number().int().min(1024).max(65535).optional().describe("中转监听端口"),
       landing_port: z.number().int().min(1024).max(65535).optional().describe("落地入站端口"),
     },
@@ -194,6 +195,27 @@ export function createHubMcpServer(store: HubStore): McpServer {
         saved_path: res.savedPath,
         note: "凭据已安全写入本机桌面文件，请直接打开该文件查看，切勿外传。",
       });
+    }
+  );
+
+  // 8. export_incident_window
+  server.tool(
+    "export_incident_window",
+    "只读导出指定时间段内的 Komari 探针时序指标（三网延迟/丢包、吞吐、TCP连接数、CPU/内存）与节点 Xray error.log / journalctl 切片，用于排障分析。",
+    {
+      start: z.string().describe("开始时间，如 22:40、2026-12-18 22:40 或 ISO 8601"),
+      end: z.string().optional().describe("结束时间，省略时默认开始时间后 15 分钟"),
+      monitor_alias: z.string().optional().describe("运行 Komari 服务端的监控主机 SSH 别名（如 hk-new）"),
+      target_alias: z.string().optional().describe("要拉取 Xray error.log 与 journalctl 的节点 SSH 别名"),
+    },
+    async ({ start, end, monitor_alias, target_alias }) => {
+      const report = await exportIncidentWindow({
+        start,
+        end,
+        monitorAlias: monitor_alias,
+        targetAlias: target_alias,
+      });
+      return jsonResult(report);
     }
   );
 

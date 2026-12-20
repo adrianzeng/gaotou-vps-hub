@@ -75,6 +75,25 @@ let globalHideIp = localStorage.getItem("gaotou_hide_ips") === "1";
 let pollTimer = null;
 let pollBusy = false;
 
+function escHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeHttpUrl(raw) {
+  if (!raw) return "";
+  try {
+    const u = new URL(String(raw));
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
 function maskIpv4(text, force = false) {
   if (!text) return text;
   if (!globalHideIp && !force) return String(text);
@@ -125,7 +144,7 @@ function fmtSpeed(bps) {
 }
 
 function fmtUptime(sec) {
-  if (!sec || sec <= 0) return "--";
+  if (!sec || sec <= 0) return null;
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
@@ -152,14 +171,20 @@ async function copyAiPrompt(text) {
 
 /* ---------- Smooth SVG Area Sparkline Generator (3x-ui style) ---------- */
 function buildSparkSvg(values, opts = {}) {
-  const { maxVal = 100, color = "#3b82f6", height = 54, dashedAvg = true, secondValues = null, secondColor = "#94a3b8" } = opts;
+  const { color = "#3b82f6", height = 54, dashedAvg = true, secondValues = null, secondColor = "#94a3b8", floor = 1 } = opts;
   const w = 300;
   const h = height;
-  const padY = 4;
+  const padY = 5;
   const arr = values && values.length > 0 ? values : [0];
   const padded = arr.length === 1 ? [arr[0], arr[0]] : arr;
-  const allVals = secondValues ? [...padded, ...secondValues] : padded;
-  const ceil = Math.max(maxVal, ...allVals, 1);
+  const allVals = secondValues && secondValues.length > 0 ? [...padded, ...secondValues] : padded;
+  const peak = Math.max(...allVals, 0);
+  const low = Math.min(...allVals);
+  // 自适应纵轴：按本卡峰值放大 1.35 倍，平稳值不会把下方填成一整块色块
+  const ceilVarying = Math.max(peak * 1.35, floor);
+  // 数值完全平稳时只留一条居中的线，不画面积填充，避免读成"进度条"
+  const flat = peak - low <= ceilVarying * 0.02;
+  const ceil = flat ? Math.max(peak * 2, floor) : ceilVarying;
 
   const toPoints = (series) =>
     series.map((v, i) => {
@@ -178,7 +203,7 @@ function buildSparkSvg(values, opts = {}) {
   if (dashedAvg) {
     const avg = padded.reduce((a, b) => a + b, 0) / padded.length;
     const avgY = (h - padY - Math.min(1, avg / ceil) * (h - padY * 2)).toFixed(1);
-    avgLine = `<line x1="0" y1="${avgY}" x2="${w}" y2="${avgY}" stroke="rgba(148,163,184,0.35)" stroke-width="1" stroke-dasharray="3,3" />`;
+    avgLine = `<line x1="0" y1="${avgY}" x2="${w}" y2="${avgY}" stroke="rgba(148,163,184,0.28)" stroke-width="1" stroke-dasharray="3,3" />`;
   }
 
   let secondPath = "";
@@ -193,12 +218,12 @@ function buildSparkSvg(values, opts = {}) {
     <svg class="${height > 80 ? "spark-svg-lg" : "spark-svg"}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
       <defs>
         <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="${color}" stop-opacity="0.38" />
-          <stop offset="100%" stop-color="${color}" stop-opacity="0.02" />
+          <stop offset="0%" stop-color="${color}" stop-opacity="0.11" />
+          <stop offset="100%" stop-color="${color}" stop-opacity="0" />
         </linearGradient>
       </defs>
       ${avgLine}
-      <path d="${area1}" fill="url(#${gradId})" />
+      ${flat ? "" : `<path d="${area1}" fill="url(#${gradId})" />`}
       <path d="${line1}" fill="none" stroke="${color}" stroke-width="1.8" />
       ${secondPath}
     </svg>
@@ -206,6 +231,14 @@ function buildSparkSvg(values, opts = {}) {
 }
 
 /* ---------- Net.Coffee Local Exit IP Card (pure browser direct request) ---------- */
+function setCoffeeVerdict(ok) {
+  const el = document.getElementById("coffee-verdict");
+  el.className = `coffee-verdict ${ok ? "coffee-verdict-ok" : "coffee-verdict-err"}`;
+  el.textContent = ok
+    ? "✔ 卡片加载正常 · 本机代理已生效"
+    : "✖ 卡片加载失败 · 本机代理可能未生效";
+}
+
 function updateCoffeeCardImg(bust = false) {
   const style = document.getElementById("coffee-style-select").value || "galaxy";
   const sticker = document.getElementById("coffee-sticker-select").value || "ghost";
@@ -221,10 +254,12 @@ function updateCoffeeCardImg(bust = false) {
   img.onload = () => {
     fb.classList.add("hidden");
     img.classList.remove("hidden");
+    setCoffeeVerdict(true);
   };
   img.onerror = () => {
     img.classList.add("hidden");
     fb.classList.remove("hidden");
+    setCoffeeVerdict(false);
   };
 
   const params = new URLSearchParams({ style, w: "480" });
@@ -268,6 +303,18 @@ function initCoffeeCard() {
     updateCoffeeCardImg(true);
     showToast("已刷新本机出口 IP 卡片");
   };
+
+  // 默认折叠成一行结论，需要看卡片细节时再展开
+  const body = document.getElementById("coffee-body");
+  const toggle = document.getElementById("btn-toggle-coffee");
+  const applyExpanded = (expanded) => {
+    body.classList.toggle("hidden", !expanded);
+    toggle.textContent = expanded ? "收起卡片 ▴" : "展开卡片 ▾";
+    localStorage.setItem("gaotou_coffee_expanded", expanded ? "1" : "0");
+  };
+  toggle.onclick = () => applyExpanded(body.classList.contains("hidden"));
+  applyExpanded(localStorage.getItem("gaotou_coffee_expanded") === "1");
+
   updateCoffeeCardImg(false);
 }
 
@@ -307,14 +354,40 @@ function renderUnmanagedBanner(state) {
   const actions = document.createElement("div");
   actions.className = "actions";
   for (const alias of state.unmanagedSshAliases) {
-    const btn = document.createElement("button");
-    btn.className = "btn btn-primary";
-    btn.textContent = `一键纳管 ${alias}`;
-    btn.onclick = async () => {
-      await apiReq("/api/servers", "POST", { alias });
-      showToast(`已纳管 ${alias}`);
+    const adopt = document.createElement("button");
+    adopt.className = "btn btn-xs";
+    adopt.textContent = `一键纳管 ${alias}`;
+    adopt.onclick = async () => {
+      adopt.disabled = true;
+      try {
+        await apiReq("/api/servers", "POST", { alias });
+        showToast(`已纳管 ${alias}`);
+      } catch (e) {
+        showToast(`纳管失败：${e.message}`);
+        adopt.disabled = false;
+      }
     };
-    actions.appendChild(btn);
+
+    const drop = document.createElement("button");
+    drop.className = "btn btn-xs btn-ghost";
+    drop.textContent = "从 SSH 配置移除";
+    drop.title = `删除 ~/.ssh/config 里的 Host ${alias} 段，这台机不再出现在提示里`;
+    drop.onclick = async () => {
+      drop.disabled = true;
+      try {
+        const res = await apiReq("/api/ssh-config/remove", "POST", { alias });
+        showToast(
+          res.sshConfig?.removed
+            ? `已从 ~/.ssh/config 移除 ${alias}`
+            : `未改动：${res.sshConfig?.reason || "未知原因"}`
+        );
+      } catch (e) {
+        showToast(`移除失败：${e.message}`);
+        drop.disabled = false;
+      }
+    };
+
+    actions.append(adopt, drop);
   }
   banner.append(text, actions);
 }
@@ -330,6 +403,20 @@ function openEditDialog(server) {
   form.resetDay.value = server.resetDay ?? "";
   form.quotaGb.value = server.quotaGb ?? "";
   form.panelUrl.value = server.panelUrl || "";
+  dlg.showModal();
+}
+
+let pendingDeleteAlias = "";
+
+function openDeleteDialog(server) {
+  const dlg = document.getElementById("delete-dialog");
+  const form = document.getElementById("delete-form");
+  document.getElementById("delete-title").textContent = `移除服务器卡片：${server.alias}`;
+  form.removeSshConfig.checked = true;
+  const errEl = document.getElementById("delete-error");
+  errEl.textContent = "";
+  errEl.classList.add("hidden");
+  pendingDeleteAlias = server.alias;
   dlg.showModal();
 }
 
@@ -368,7 +455,7 @@ function renderTelemetryBlock(server) {
   const diskFreeGb =
     xui.diskTotalGb !== undefined && xui.diskUsedGb !== undefined
       ? Math.max(0, xui.diskTotalGb - xui.diskUsedGb).toFixed(2)
-      : "--";
+      : "未采集";
 
   const cpuGhz = xui.cpuSpeedMhz ? `${(xui.cpuSpeedMhz / 1000).toFixed(2)} GHz` : "";
   const coresText = `${xui.cpuCores ?? 1} Core / ${xui.logicalPro ?? xui.cpuCores ?? 1}T${cpuGhz ? ` · ${cpuGhz}` : ""}`;
@@ -377,42 +464,58 @@ function renderTelemetryBlock(server) {
   const avgUp = avgOf(upSeries, xui.netUpBps ?? 0);
   const avgDown = avgOf(downSeries, xui.netDownBps ?? 0);
   const isMasked = globalHideIp || maskedIps.has(server.alias);
-  const rawIp = server.lastCheck?.exitIp || server.hostName || "--";
+  const rawIp = server.lastCheck?.exitIp || server.hostName || "未采集";
   const ipDisplay = isMasked ? maskIpv4(rawIp, true) : rawIp;
+  const xrayUptime = fmtUptime(xui.xrayUptimeSec);
+  const osUptime = fmtUptime(xui.uptimeSec);
 
-  wrap.innerHTML = `
-    <div class="tel-top-grid">
+  // swap 总量为 0 时整张卡不渲染，剩余卡片自动撑满一行
+  const topCards = [
+    `
       <div class="tel-card">
         <div class="tel-card-head"><span>⚡ CPU</span><span>Xray ${xui.xrayVersion || ""}</span></div>
         <div class="tel-big">${cpuPct.toFixed(1)}<small>%</small></div>
         <div class="tel-sub">${coresText}</div>
         <div class="tel-stat-row"><span>均值 ${avgOf(cpuSeries, cpuPct)}%</span><span>峰值 ${maxOf(cpuSeries, cpuPct)}%</span></div>
-        ${buildSparkSvg(cpuSeries.length ? cpuSeries : [cpuPct], { maxVal: 100 })}
+        ${buildSparkSvg(cpuSeries.length ? cpuSeries : [cpuPct], { floor: 5 })}
       </div>
-
+    `,
+    `
       <div class="tel-card">
         <div class="tel-card-head"><span>▣ 内存</span></div>
         <div class="tel-big">${memPct.toFixed(1)}<small>%</small></div>
         <div class="tel-sub">${xui.memUsedMb ?? 0} MB / ${xui.memTotalMb ?? 0} MB</div>
         <div class="tel-stat-row"><span>均值 ${avgOf(memSeries, memPct)}%</span><span>峰值 ${maxOf(memSeries, memPct)}%</span></div>
-        ${buildSparkSvg(memSeries.length ? memSeries : [memPct], { maxVal: 100 })}
+        ${buildSparkSvg(memSeries.length ? memSeries : [memPct], { floor: 5 })}
       </div>
+    `,
+  ];
 
+  if ((xui.swapTotalMb ?? 0) > 0) {
+    topCards.push(`
       <div class="tel-card">
         <div class="tel-card-head"><span>⇄ 交换空间</span></div>
         <div class="tel-big">${swapPct.toFixed(1)}<small>%</small></div>
         <div class="tel-sub">${xui.swapUsedMb ?? 0} MB / ${xui.swapTotalMb ?? 0} MB</div>
         <div class="tel-stat-row"><span>均值 ${avgOf(swapSeries, swapPct)}%</span><span>峰值 ${maxOf(swapSeries, swapPct)}%</span></div>
-        ${buildSparkSvg(swapSeries.length ? swapSeries : [swapPct], { maxVal: 100 })}
+        ${buildSparkSvg(swapSeries.length ? swapSeries : [swapPct], { floor: 5 })}
       </div>
+    `);
+  }
 
+  topCards.push(`
       <div class="tel-card">
         <div class="tel-card-head"><span>▤ 存储</span></div>
         <div class="tel-big">${diskPct.toFixed(1)}<small>%</small></div>
         <div class="tel-sub">${xui.diskUsedGb ?? 0} GB / ${xui.diskTotalGb ?? 0} GB</div>
         <div class="tel-stat-row"><span>剩余 ${diskFreeGb} GB</span><span>均值 ${avgOf(diskSeries, diskPct)}%</span></div>
-        ${buildSparkSvg(diskSeries.length ? diskSeries : [diskPct], { maxVal: 100 })}
+        ${buildSparkSvg(diskSeries.length ? diskSeries : [diskPct], { floor: 5 })}
       </div>
+  `);
+
+  wrap.innerHTML = `
+    <div class="tel-top-grid" style="--cols:${topCards.length}">
+      ${topCards.join("")}
     </div>
 
     <div class="tel-mid-grid">
@@ -422,8 +525,8 @@ function renderTelemetryBlock(server) {
           <span>↑ 上传 ${fmtSpeed(xui.netUpBps ?? 0)} &nbsp;&nbsp; ↓ 下载 ${fmtSpeed(xui.netDownBps ?? 0)}</span>
         </div>
         ${buildSparkSvg(upSeries.length ? upSeries : [xui.netUpBps ?? 0], {
-          maxVal: Math.max(peakNet * 1.2, 1024),
           height: 116,
+          floor: 1024,
           secondValues: downSeries.length ? downSeries : [xui.netDownBps ?? 0],
         })}
         <div class="tel-net-foot">
@@ -434,15 +537,15 @@ function renderTelemetryBlock(server) {
       </div>
 
       <div class="tel-card">
-        <div class="tel-card-head"><span>连接数</span></div>
-        <div class="tel-big">${totalSockets}<small>打开的套接字</small></div>
+        <div class="tel-card-head"><span>连接数</span><span>打开的套接字</span></div>
+        <div class="tel-big">${totalSockets}</div>
         <div class="tel-sub">
           <span style="color:#3b82f6">━</span> TCP <strong>${xui.tcpCount ?? 0}</strong> &nbsp;&nbsp;
           <span style="color:#94a3b8">━</span> UDP <strong>${xui.udpCount ?? 0}</strong>
         </div>
         ${buildSparkSvg(sockSeries.length ? sockSeries : [totalSockets], {
-          maxVal: Math.max(maxOf(sockSeries, totalSockets) * 1.3, 10),
           height: 116,
+          floor: 10,
         })}
       </div>
     </div>
@@ -451,23 +554,23 @@ function renderTelemetryBlock(server) {
       <div class="tel-bottom-col">
         <div class="tel-kv-label">⏱ 运行时间</div>
         <div class="tel-kv-row">
-          <div><div class="tel-kv-label">XRAY</div><div class="tel-kv-val">${fmtUptime(xui.xrayUptimeSec)}</div></div>
-          <div><div class="tel-kv-label">OS</div><div class="tel-kv-val">${fmtUptime(xui.uptimeSec)}</div></div>
+          <div><div class="tel-kv-label">XRAY</div><div class="tel-kv-val${xrayUptime ? "" : " is-muted"}">${xrayUptime || "未采集"}</div></div>
+          <div><div class="tel-kv-label">OS</div><div class="tel-kv-val${osUptime ? "" : " is-muted"}">${osUptime || "未采集"}</div></div>
         </div>
       </div>
       <div class="tel-bottom-col">
         <div class="tel-kv-label">🖥 面板</div>
         <div class="tel-kv-row">
-          <div><div class="tel-kv-label">内存</div><div class="tel-kv-val">${xui.appMemMb !== undefined ? `${xui.appMemMb} MB` : "--"}</div></div>
-          <div><div class="tel-kv-label">线程</div><div class="tel-kv-val">${xui.appThreads ?? "--"}</div></div>
+          <div><div class="tel-kv-label">内存</div><div class="tel-kv-val${xui.appMemMb !== undefined ? "" : " is-muted"}">${xui.appMemMb !== undefined ? `${xui.appMemMb} MB` : "未采集"}</div></div>
+          <div><div class="tel-kv-label">线程</div><div class="tel-kv-val${xui.appThreads !== undefined ? "" : " is-muted"}">${xui.appThreads ?? "未采集"}</div></div>
         </div>
       </div>
       <div class="tel-bottom-col">
         <div class="tel-card-head">
           <span>🌐 IP 地址</span>
-          <button class="eye-btn" data-eye="${server.alias}" title="隐藏/显示 IP">${isMasked ? "👁 显示" : "🙈 隐藏"}</button>
+          <button class="eye-btn" data-eye="${escHtml(server.alias)}" title="隐藏/显示 IP">${isMasked ? "👁 显示" : "🙈 隐藏"}</button>
         </div>
-        <div class="tel-kv-val">${ipDisplay}</div>
+        <div class="tel-kv-val">${escHtml(ipDisplay)}</div>
       </div>
     </div>
   `;
@@ -491,8 +594,8 @@ function renderTelemetryBlock(server) {
     row.className = "inbound-row";
     row.innerHTML = `
       <div class="inbound-info">
-        <span class="inbound-name">${ib.remark}</span>
-        <span class="inbound-meta">${ib.protocol.toUpperCase()} · 端口 ${ib.port} · ↑${fmtBytes(ib.upBytes)} ↓${fmtBytes(ib.downBytes)}</span>
+        <span class="inbound-name">${escHtml(ib.remark)}</span>
+        <span class="inbound-meta">${escHtml(ib.protocol.toUpperCase())} · 端口 ${Number(ib.port) || 0} · ↑${fmtBytes(ib.upBytes)} ↓${fmtBytes(ib.downBytes)}</span>
       </div>
     `;
     if (ib.protocol === "forward") {
@@ -539,7 +642,7 @@ function renderServers(state) {
   for (const s of state.servers) {
     const status = s.lastCheck?.status || "unknown";
     const card = document.createElement("div");
-    card.className = "card";
+    card.className = `card card-${status}`;
 
     const billingText =
       s.daysUntilBilling !== undefined ? `剩余 ${s.daysUntilBilling} 天（每月 ${s.billingDay} 日）` : "未设置";
@@ -560,12 +663,12 @@ function renderServers(state) {
       <div class="card-title-group">
         <div class="card-title">
           <span class="dot dot-${status}"></span>
-          <span>${s.alias}</span>
+          <span>${escHtml(s.alias)}</span>
         </div>
-        <span class="tag">${ROLE_LABELS[s.role] || s.role}</span>
-        ${s.provider ? `<span class="tag">${s.provider}</span>` : ""}
+        <span class="tag">${escHtml(ROLE_LABELS[s.role] || s.role)}</span>
+        ${s.provider ? `<span class="tag">${escHtml(s.provider)}</span>` : ""}
         ${billingWarn ? `<span class="tag tag-warn">即将续费</span>` : ""}
-        <span class="hint">${s.lastCheck ? maskIpv4(s.lastCheck.summary) : "尚未体检"}</span>
+        <span class="hint">${s.lastCheck ? escHtml(maskIpv4(s.lastCheck.summary)) : "尚未体检"}</span>
       </div>
       <div class="actions"></div>
     `;
@@ -630,17 +733,18 @@ function renderServers(state) {
       }
     });
 
-    if (s.panelUrl) {
+    const safePanel = safeHttpUrl(s.panelUrl);
+    if (safePanel) {
       const link = document.createElement("a");
       link.className = "btn";
-      link.href = s.panelUrl;
+      link.href = safePanel;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.textContent = "后台监视面板";
       actions.appendChild(link);
     }
 
-    addBtn("编辑", "", () => openEditDialog(s));
+    addBtn("编辑", "btn-ghost", () => openEditDialog(s));
 
     if (status === "error" || status === "warning") {
       addBtn("复制给 AI 排查", "btn-danger", () =>
@@ -650,17 +754,7 @@ function renderServers(state) {
       );
     }
 
-    addBtn("删除", "btn-danger", async () => {
-      if (!confirm(`确认从 Hub 面板移除卡片「${s.alias}」吗？（不会删除你本机的 SSH 密钥或服务器上的任何服务）`)) {
-        return;
-      }
-      try {
-        await apiReq(`/api/servers/${encodeURIComponent(s.alias)}`, "DELETE");
-        showToast(`已移除卡片 ${s.alias}`);
-      } catch (e) {
-        showToast(`删除失败：${e.message}`);
-      }
-    });
+    addBtn("删除", "btn-ghost", () => openDeleteDialog(s));
 
     card.appendChild(headerBar);
 
@@ -701,8 +795,9 @@ function renderChains(state) {
   list.innerHTML = "";
   if (state.chains.length === 0) {
     list.innerHTML = `
-      <div class="empty">
-        当前还没有配置链式代理。点击右上角 <strong>「+ 新建链式代理」</strong>，选定一台「中转入口机」和 1~3 台「落地出口机」，即可组成统一的多出口加密拓扑。
+      <div class="chains-empty-inline">
+        <span>当前没有链式代理，全部流量走直出节点。需要「入口中转 → 多出口落地」时再新建。</span>
+        <span class="hint">电脑与手机可直接导入直出订阅</span>
       </div>
     `;
     return;
@@ -753,7 +848,7 @@ function renderChains(state) {
       <div class="chain-card-head">
         <div class="chain-title-group">
           <span class="dot dot-${groupStatus}"></span>
-          <span class="chain-title">${relayAlias} 多出口链式拓扑</span>
+          <span class="chain-title">${escHtml(relayAlias)} 多出口链式拓扑</span>
           ${statusBadge}
           <span class="tag">全程加密转发</span>
         </div>
@@ -773,9 +868,9 @@ function renderChains(state) {
         </div>
 
         <div class="topo-node topo-node-relay">
-          <div class="topo-node-kicker"><span>🚀 中转入口</span><span>${relaySrv?.provider || "中转机"}</span></div>
-          <div class="topo-node-name">${relayAlias}</div>
-          <div class="topo-node-addr">${maskIpv4(relayIp)} (${branches.length} 端口)</div>
+          <div class="topo-node-kicker"><span>🚀 中转入口</span><span>${escHtml(relaySrv?.provider || "中转机")}</span></div>
+          <div class="topo-node-name">${escHtml(relayAlias)}</div>
+          <div class="topo-node-addr">${escHtml(maskIpv4(relayIp))} (${branches.length} 端口)</div>
         </div>
 
         <div class="topo-link">
@@ -786,7 +881,7 @@ function renderChains(state) {
       </div>
 
       <div class="chain-foot">
-        <span>已聚合 <strong>${branches.length}</strong> 个落地出口；${branches.length > 1 ? `桌面合集订阅：<code>链式代理-${relayAlias}-多出口合集.md</code>` : `桌面导入说明：<code>链式代理-${branches[0].name}.md</code>`}</span>
+        <span>已聚合 <strong>${branches.length}</strong> 个落地出口；${branches.length > 1 ? `桌面合集订阅：<code>链式代理-${escHtml(relayAlias)}-多出口合集.md</code>` : `桌面导入说明：<code>链式代理-${escHtml(branches[0].name)}.md</code>`}</span>
         <span>${branches.some((b) => b.lastTest?.testedAt) ? `最近检测：${new Date(branches.map((b) => b.lastTest?.testedAt || "").sort().pop()).toLocaleTimeString()}` : "点击「全部测速」验证每条出口链路"}</span>
       </div>
     `;
@@ -837,9 +932,9 @@ function renderChains(state) {
         </div>
 
         <div class="topo-node topo-node-landing">
-          <div class="topo-node-kicker"><span>🛡️ ${roleTag}</span><span>${landingSrv?.provider || "落地机"}</span></div>
-          <div class="topo-node-name">${c.landingAlias}</div>
-          <div class="topo-node-addr">${maskIpv4(landingIp)}:${c.landingPort || "?"}</div>
+          <div class="topo-node-kicker"><span>🛡️ ${roleTag}</span><span>${escHtml(landingSrv?.provider || "落地机")}</span></div>
+          <div class="topo-node-name">${escHtml(c.landingAlias)}</div>
+          <div class="topo-node-addr">${escHtml(maskIpv4(landingIp))}:${c.landingPort || "?"}</div>
         </div>
 
         <div class="topo-link">
@@ -848,8 +943,8 @@ function renderChains(state) {
         </div>
 
         <div class="topo-node topo-node-exit">
-          <div class="topo-node-kicker"><span>🌐 出口 IP</span><span>${c.name}</span></div>
-          <div class="topo-node-name">${maskIpv4(landingIp)}</div>
+          <div class="topo-node-kicker"><span>🌐 出口 IP</span><span>${escHtml(c.name)}</span></div>
+          <div class="topo-node-name">${escHtml(maskIpv4(landingIp))}</div>
           <div class="topo-node-addr">${st === "healthy" ? "链路畅通" : st === "error" ? "异常" : "待检测"}</div>
         </div>
 
@@ -1078,6 +1173,42 @@ document.getElementById("edit-form").onsubmit = async (e) => {
   });
   document.getElementById("edit-dialog").close();
   showToast("已保存服务器信息");
+};
+
+document.getElementById("btn-cancel-delete").onclick = () => {
+  document.getElementById("delete-dialog").close();
+};
+document.getElementById("delete-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const alias = pendingDeleteAlias;
+  if (!alias) return;
+  const f = e.target;
+  const btn = document.getElementById("btn-submit-delete");
+  const errEl = document.getElementById("delete-error");
+  errEl.textContent = "";
+  errEl.classList.add("hidden");
+  btn.disabled = true;
+  btn.textContent = "移除中...";
+  try {
+    const res = await apiReq(`/api/servers/${encodeURIComponent(alias)}`, "DELETE", {
+      removeSshConfig: f.removeSshConfig.checked,
+    });
+    document.getElementById("delete-dialog").close();
+    const sc = res.sshConfig;
+    showToast(
+      sc?.removed
+        ? `已移除卡片 ${alias}，并清理了本机 ~/.ssh/config 里的这段配置`
+        : sc?.reason
+          ? `已移除卡片 ${alias}（SSH 配置未改动：${sc.reason}）`
+          : `已移除卡片 ${alias}`
+    );
+  } catch (err) {
+    errEl.textContent = `移除失败：${err.message}`;
+    errEl.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "确认移除";
+  }
 };
 
 document.getElementById("btn-check-all").onclick = async () => {

@@ -137,6 +137,12 @@ const FORBIDDEN_SECRET_KEYS = new Set([
   "private_key",
   "secret",
   "token",
+  "apiToken",
+  "api_token",
+  "apiKey",
+  "api_key",
+  "managementKey",
+  "uuid",
   "subscriptionUrl",
   "subscription_url",
 ]);
@@ -186,12 +192,14 @@ export class HubStore extends EventEmitter {
   readonly hubDir: string;
   readonly serversFile: string;
   readonly chainsFile: string;
+  readonly dismissedFile: string;
 
   constructor(hubDir = getDefaultHubDir()) {
     super();
     this.hubDir = hubDir;
     this.serversFile = path.join(hubDir, "servers.json");
     this.chainsFile = path.join(hubDir, "chains.json");
+    this.dismissedFile = path.join(hubDir, "dismissed.json");
   }
 
   private ensureDir(): void {
@@ -214,6 +222,32 @@ export class HubStore extends EventEmitter {
     return Array.isArray(raw) ? raw : [];
   }
 
+  /** 用户手动删掉的别名：启动时不再被桌面部署文件自动同步回来 */
+  listDismissed(): string[] {
+    if (!fs.existsSync(this.dismissedFile)) return [];
+    const raw = JSON.parse(fs.readFileSync(this.dismissedFile, "utf8")) as string[];
+    return Array.isArray(raw) ? raw.filter((a) => typeof a === "string" && isValidAlias(a)) : [];
+  }
+
+  isDismissed(alias: string): boolean {
+    return this.listDismissed().includes(alias);
+  }
+
+  dismissAlias(alias: string): void {
+    const list = this.listDismissed();
+    if (list.includes(alias)) return;
+    this.writeJsonAtomic(this.dismissedFile, [...list, alias]);
+  }
+
+  undismissAlias(alias: string): void {
+    const list = this.listDismissed();
+    if (!list.includes(alias)) return;
+    this.writeJsonAtomic(
+      this.dismissedFile,
+      list.filter((a) => a !== alias)
+    );
+  }
+
   getServer(alias: string): ServerRecord | undefined {
     return this.listServers().find((s) => s.alias === alias);
   }
@@ -225,6 +259,7 @@ export class HubStore extends EventEmitter {
     if (!isValidAlias(input.alias)) {
       throw new Error(`非法 SSH 别名: ${input.alias}`);
     }
+    this.undismissAlias(input.alias);
     const list = this.listServers();
     const sshMatch = readSshConfig(sshConfigPath).find((e) => e.alias === input.alias);
     const idx = list.findIndex((s) => s.alias === input.alias);
@@ -264,6 +299,7 @@ export class HubStore extends EventEmitter {
     const filtered = list.filter((s) => s.alias !== alias);
     if (filtered.length === list.length) return false;
     this.writeJsonAtomic(this.serversFile, filtered);
+    this.dismissAlias(alias);
     this.emit("change", { type: "server", alias, deleted: true });
     return true;
   }

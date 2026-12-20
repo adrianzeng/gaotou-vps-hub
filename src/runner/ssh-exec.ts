@@ -30,6 +30,23 @@ export function resolveBashExecutable(): string {
   return "/usr/bin/env";
 }
 
+function killProcessTree(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // ignore exited process
+    }
+  }
+}
+
 function spawnCapture(
   cmd: string,
   args: string[],
@@ -41,15 +58,23 @@ function spawnCapture(
     const child = spawn(cmd, args, {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
 
     let stdout = "";
     let stderr = "";
-    let killed = false;
+    let settled = false;
 
     const timer = setTimeout(() => {
-      killed = true;
-      child.kill("SIGKILL");
+      if (settled) return;
+      settled = true;
+      killProcessTree(child.pid);
+      resolve({
+        code: 124,
+        stdout,
+        stderr: `${stderr}\n[timeout after ${timeoutMs}ms]`.trim(),
+        durationMs: Date.now() - start,
+      });
     }, timeoutMs);
 
     child.stdout.on("data", (d: Buffer) => {
@@ -60,19 +85,14 @@ function spawnCapture(
     });
     child.on("error", (err) => {
       clearTimeout(timer);
+      if (settled) return;
+      settled = true;
       reject(err);
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      if (killed) {
-        resolve({
-          code: 124,
-          stdout,
-          stderr: `${stderr}\n[timeout after ${timeoutMs}ms]`.trim(),
-          durationMs: Date.now() - start,
-        });
-        return;
-      }
+      if (settled) return;
+      settled = true;
       resolve({
         code: code ?? 1,
         stdout,

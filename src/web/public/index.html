@@ -14,10 +14,10 @@
       </div>
       <div class="topbar-actions">
         <span id="overall-badge" class="badge badge-neutral">载入中...</span>
-        <button id="btn-toggle-ip-mask" class="btn" title="全局隐藏所有 IP 后两位，方便截图分享">👁 隐藏 IP</button>
-        <button id="btn-onboard" class="btn btn-primary">+ 连接 / 部署新机</button>
-        <button id="btn-import-desktop" class="btn">读取桌面部署文件</button>
+        <button id="btn-toggle-ip-mask" class="btn btn-ghost" title="全局隐藏所有 IP 后两位，方便截图分享">👁 隐藏 IP</button>
         <button id="btn-check-all" class="btn">全部体检</button>
+        <button id="btn-import-desktop" class="btn btn-ghost">读取桌面部署文件</button>
+        <button id="btn-onboard" class="btn btn-primary">+ 连接 / 部署新机</button>
       </div>
     </header>
 
@@ -33,9 +33,35 @@
 
       <!-- 本机当前出口 IP 卡片（纯浏览器直连 card.net.coffee，仅测本机实际出口） -->
       <section class="section">
-        <div class="section-head">
-          <h2>本机当前出口 IP 卡片（验证本机代理是否生效）</h2>
+        <div class="coffee-bar">
+          <div class="coffee-bar-left">
+            <strong>本机出口 IP</strong>
+            <span id="coffee-verdict" class="coffee-verdict">检测中...</span>
+            <span class="hint">（浏览器直连 card.net.coffee，加载失败即代理告警）</span>
+          </div>
           <div class="coffee-controls">
+            <button id="btn-toggle-coffee" class="btn btn-xs">展开卡片 ▾</button>
+            <a class="btn btn-xs btn-ghost" href="https://ip.net.coffee/claude/" target="_blank" rel="noopener noreferrer">
+              本机完整防泄露 & AI 检测 →
+            </a>
+          </div>
+        </div>
+        <div id="coffee-body" class="coffee-body hidden">
+          <div class="coffee-embed-wrap">
+            <div class="coffee-img-box">
+              <a id="coffee-embed-link" href="https://ip.net.coffee/claude/" target="_blank" rel="noopener noreferrer" title="点击跳转 ip.net.coffee/claude/ 做本机 WebRTC / DNS / Claude 检测">
+                <img id="coffee-embed-img" alt="本机当前出口 IP 信息卡片" />
+              </a>
+              <div id="coffee-privacy-mask" class="coffee-privacy-mask hidden">
+                <span>🙈 隐私截图模式已开启 · 已遮罩外部 IP 卡片</span>
+              </div>
+            </div>
+            <div id="coffee-fallback" class="coffee-fallback hidden">
+              <strong>本机浏览器无法加载 card.net.coffee（代理告警）</strong>
+              <span id="coffee-fallback-reason">这说明你当前电脑未开启海外代理、节点已断开，或 card.net.coffee 走了直连被阻断。请检查本机 Clash 节点与规则后点击「刷新卡片」。</span>
+            </div>
+          </div>
+          <div class="coffee-controls coffee-controls-center">
             <label class="hint">
               风格：
               <select id="coffee-style-select" class="select-sm"></select>
@@ -44,25 +70,8 @@
               贴图：
               <select id="coffee-sticker-select" class="select-sm"></select>
             </label>
-            <button id="btn-random-coffee" class="btn">🎲 随机搭配</button>
-            <button id="btn-refresh-coffee" class="btn">刷新卡片</button>
-            <a class="btn btn-primary" href="https://ip.net.coffee/claude/" target="_blank" rel="noopener noreferrer">
-              本机完整防泄露 & AI 检测 →
-            </a>
-          </div>
-        </div>
-        <div class="coffee-embed-wrap">
-          <div class="coffee-img-box">
-            <a id="coffee-embed-link" href="https://ip.net.coffee/claude/" target="_blank" rel="noopener noreferrer" title="点击跳转 ip.net.coffee/claude/ 做本机 WebRTC / DNS / Claude 检测">
-              <img id="coffee-embed-img" alt="本机当前出口 IP 信息卡片" />
-            </a>
-            <div id="coffee-privacy-mask" class="coffee-privacy-mask hidden">
-              <span>🙈 隐私截图模式已开启 · 已遮罩外部 IP 卡片</span>
-            </div>
-          </div>
-          <div id="coffee-fallback" class="coffee-fallback hidden">
-            <strong>本机浏览器无法加载 card.net.coffee（代理告警）</strong>
-            <span id="coffee-fallback-reason">这说明你当前电脑未开启海外代理、节点已断开，或 card.net.coffee 走了直连被阻断。请检查本机 Clash 节点与规则后点击「刷新卡片」。</span>
+            <button id="btn-random-coffee" class="btn btn-xs">🎲 随机搭配</button>
+            <button id="btn-refresh-coffee" class="btn btn-xs">刷新卡片</button>
           </div>
         </div>
       </section>
@@ -85,10 +94,7 @@
       <section class="section">
         <div class="section-head">
           <h2>二、链式代理网络拓扑总览</h2>
-          <div class="coffee-controls">
-            <span class="hint">入口中转 → 出口落地全程加密转发，电脑与手机一键导入即可使用</span>
-            <button id="btn-new-chain" class="btn btn-primary">+ 新建链式代理</button>
-          </div>
+          <button id="btn-new-chain" class="btn">+ 新建链式代理</button>
         </div>
         <div id="chains-list" class="chains"></div>
       </section>
@@ -130,22 +136,6 @@
           <label>SSH 用户名<input name="user" value="root" /></label>
         </div>
         <label>初始 root 密码（推荐，用完即焚）<input name="password" type="password" placeholder="粘贴云厂商后台初始密码" /></label>
-        <div class="row-2">
-          <label>服务商<input name="provider" placeholder="例如 英云 / 搬瓦工" /></label>
-          <label>
-            角色
-            <select name="role">
-              <option value="direct">直连节点</option>
-              <option value="relay">中转入口机</option>
-              <option value="landing">双 ISP 落地机</option>
-            </select>
-          </label>
-        </div>
-        <div class="row-3">
-          <label>每月续费日<input name="billingDay" type="number" min="1" max="31" placeholder="6" /></label>
-          <label>流量重置日<input name="resetDay" type="number" min="1" max="31" placeholder="6" /></label>
-          <label>月流量配额(GB)<input name="quotaGb" type="number" min="1" placeholder="1000" /></label>
-        </div>
         <label class="checkbox-row">
           <input name="autoDeploy" type="checkbox" checked />
           <span>连上 SSH 后，顺便一键运行 <strong>gaotou-ai-vps</strong> 完整部署并自动读取桌面文件与 3x-ui 状态</span>
@@ -154,10 +144,50 @@
           <input name="withHy2" type="checkbox" />
           <span>同时开启 Hysteria2 抗丢包节点（可选）</span>
         </label>
+        <details class="adv">
+          <summary>高级（可选）· 服务商 / 角色 / 续费日 / 流量配额</summary>
+          <div class="adv-body">
+            <div class="row-2">
+              <label>服务商<input name="provider" placeholder="例如 英云 / 搬瓦工" /></label>
+              <label>
+                角色
+                <select name="role">
+                  <option value="direct">直连节点</option>
+                  <option value="relay">中转入口机</option>
+                  <option value="landing">双 ISP 落地机</option>
+                </select>
+              </label>
+            </div>
+            <div class="row-3">
+              <label>每月续费日<input name="billingDay" type="number" min="1" max="31" placeholder="6" /></label>
+              <label>流量重置日<input name="resetDay" type="number" min="1" max="31" placeholder="6" /></label>
+              <label>月流量配额(GB)<input name="quotaGb" type="number" min="1" placeholder="1000" /></label>
+            </div>
+          </div>
+        </details>
         <div id="onboard-error" class="form-error hidden"></div>
         <div class="dialog-actions">
           <button type="button" id="btn-cancel-onboard" class="btn">取消</button>
           <button type="submit" id="btn-submit-onboard" class="btn btn-primary">开始连接并配置</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 移除服务器卡片弹窗 -->
+    <dialog id="delete-dialog" class="dialog">
+      <form id="delete-form" method="dialog">
+        <h3 id="delete-title">移除服务器卡片</h3>
+        <p class="hint">只会动你本机的面板与 SSH 配置，<strong>不会删除服务器上的任何服务，也不会删本机密钥文件</strong>。</p>
+        <label class="checkbox-row">
+          <input name="removeSshConfig" type="checkbox" checked />
+          <span>同时从本机 <code>~/.ssh/config</code> 移除这段连接配置（推荐）</span>
+        </label>
+        <p class="hint">不勾选的话，这台机会继续出现在顶部「尚未纳管的服务器」提示里。</p>
+        <p class="hint">移除后开机不会再从桌面部署文件把它同步回来；想加回时点右上角「读取桌面部署文件」即可。</p>
+        <div id="delete-error" class="form-error hidden"></div>
+        <div class="dialog-actions">
+          <button type="button" id="btn-cancel-delete" class="btn">取消</button>
+          <button type="submit" id="btn-submit-delete" class="btn btn-danger">确认移除</button>
         </div>
       </form>
     </dialog>

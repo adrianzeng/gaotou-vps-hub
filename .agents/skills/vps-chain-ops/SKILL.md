@@ -12,6 +12,8 @@ description: >-
 
 ## 1. Windows PowerShell + PortableGit Bash 铁律
 - **绝不在 PowerShell `-lc '...'` 或 `node -e '...'` 中嵌套双引号**：PowerShell 5.1 会剥离单引号内的双引号，复杂命令一律写成独立脚本文件或通过 `stdin` 管道执行。
+- **经 `ssh` 向远端传多行/带引号 Python 一律 Base64 编码**：禁止 `ssh host "python3 -c '...'"`（PowerShell 5.1 会吃掉内部双引号导致 `SyntaxError`）；先 `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(@' ... '@))`，再用 `ssh host "echo $b64 | base64 -d | python3 -"`。
+- **开启 Clash TUN 时严禁在本机测域名真实 IP 或双网卡分流**：Clash Fake-IP 会把域名解析成 `198.18.x.x`，`curl --interface` 在 Strict Route 下会 `curl (28)` 超时；域名真实 IP 核验必须在远端 VPS 上解析，测速 A/B 对比有线与 Wi-Fi 时必须物理拔掉另一条线。
 - **路径转换**：传给 PortableGit `bash.exe` 的所有 Windows 路径（如 `--password-file`、`--key`）必须先经 `toPosixPath()` 转换为 `/c/...`。
 - **弹出独立终端**：Windows 端用 `cmd.exe /c start "Title" <bash/powershell>`，避免 `Start-Process -ArgumentList` 嵌套引号闪退。
 - **非交互后台会话**：不可调用 `--password-dialog`（WinForms 弹窗不可见），改用终端 `--password-prompt` 或 Web 端 `0600` 用完即焚 `--password-file`。

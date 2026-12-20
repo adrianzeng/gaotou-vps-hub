@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HubStore } from "../store/state.js";
-import { openSystemTerminal } from "../store/ssh-config.js";
+import { openSystemTerminal, removeSshHostBlock } from "../store/ssh-config.js";
 import { importDesktopExportsIntoStore } from "../store/desktop-import.js";
 import { checkServerHealth } from "../runner/direct.js";
 import { manageChain, testChain } from "../runner/chain.js";
@@ -36,6 +36,27 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
     "Cache-Control": "no-store",
   });
   res.end(JSON.stringify(body));
+}
+
+export function normalizePanelUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const parsed = new URL(trimmed);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("panelUrl 只允许 http:// 或 https:// 协议");
+  }
+  return parsed.toString();
+}
+
+function isLoopbackHostHeader(host: string | undefined, port: number): boolean {
+  if (!host) return false;
+  return new RegExp(`^(?:127\\.0\\.0\\.1|localhost)(?::${port})?$`, "i").test(host.trim());
+}
+
+function isAllowedLoopbackOrigin(origin: string | undefined, port: number): boolean {
+  if (!origin) return true;
+  return new RegExp(`^https?://(?:127\\.0\\.0\\.1|localhost)(?::${port})?$`, "i").test(origin.trim());
 }
 
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -76,6 +97,15 @@ export function startWebServer(
       const pathname = urlObj.pathname;
       const method = req.method || "GET";
 
+      if (!isLoopbackHostHeader(req.headers.host, port)) {
+        return sendJson(res, 403, { error: "仅允许通过本机回环 Host 访问控制面" });
+      }
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+        if (!isAllowedLoopbackOrigin(req.headers.origin, port)) {
+          return sendJson(res, 403, { error: "拒绝跨站写操作请求" });
+        }
+      }
+
       if (method === "GET" && pathname === "/api/state") {
         return sendJson(res, 200, store.getSnapshot());
       }
@@ -93,7 +123,7 @@ export function startWebServer(
       }
 
       if (method === "POST" && pathname === "/api/import-desktop") {
-        const items = importDesktopExportsIntoStore(store);
+        const items = importDesktopExportsIntoStore(store, undefined, { includeDismissed: true });
         return sendJson(res, 200, { ok: true, count: items.length, aliases: items.map((i) => i.alias) });
       }
 
@@ -141,7 +171,7 @@ export function startWebServer(
           billingDay: typeof body.billingDay === "number" ? body.billingDay : undefined,
           quotaGb: typeof body.quotaGb === "number" ? body.quotaGb : undefined,
           resetDay: typeof body.resetDay === "number" ? body.resetDay : undefined,
-          panelUrl: typeof body.panelUrl === "string" ? body.panelUrl.trim() || undefined : undefined,
+          panelUrl: normalizePanelUrl(body.panelUrl),
           note: typeof body.note === "string" ? body.note.trim() || undefined : undefined,
         });
         return sendJson(res, 200, { ok: true, server: saved });
@@ -150,8 +180,31 @@ export function startWebServer(
       const serverDeleteMatch = pathname.match(/^\/api\/servers\/([^/]+)$/);
       if (method === "DELETE" && serverDeleteMatch) {
         const alias = decodeURIComponent(serverDeleteMatch[1]);
-        const deleted = store.deleteServer(alias);
-        return sendJson(res, deleted ? 200 : 404, { ok: deleted, alias });
+        const body = await readJsonBody(req);
+        if (!store.getServer(alias)) {
+          return sendJson(res, 404, { ok: false, alias, error: "找不到该服务器卡片" });
+        }
+        let sshConfig: { removed: boolean; reason?: string; backupPath?: string } = { removed: false };
+        if (body.removeSshConfig) {
+          sshConfig = removeSshHostBlock(alias);
+          if (!sshConfig.removed) {
+            return sendJson(res, 400, { ok: false, alias, sshConfig, error: sshConfig.reason || "删除 SSH 配置失败" });
+          }
+        }
+        store.deleteServer(alias);
+        if (body.removeSshConfig) broadcastState();
+        return sendJson(res, 200, { ok: true, alias, sshConfig });
+      }
+
+      if (method === "POST" && pathname === "/api/ssh-config/remove") {
+        const body = await readJsonBody(req);
+        const alias = typeof body.alias === "string" ? body.alias.trim() : "";
+        if (!alias) {
+          return sendJson(res, 400, { error: "缺少 alias" });
+        }
+        const result = removeSshHostBlock(alias);
+        broadcastState();
+        return sendJson(res, 200, { ok: result.removed, alias, sshConfig: result });
       }
 
       const checkMatch = pathname.match(/^\/api\/servers\/([^/]+)\/check$/);

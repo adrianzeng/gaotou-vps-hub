@@ -38,7 +38,7 @@ export function parseExportMarkdown(
   const ipMatch = content.match(/\|\s*(?:服务器 IP|Server IP)\s*\|\s*`([^`]+)`/);
   const tzMatch = content.match(/\|\s*(?:时区|Time Zone)\s*\|\s*`([^`]+)`/);
   const panelSection = content.split(/##\s*3x-ui/i)[1] || "";
-  const urlMatch = panelSection.match(/\|\s*(?:地址|URL)\s*\|\s*`(https?:\/\/[^`]+)`/);
+  const urlMatch = panelSection.match(/\|\s*(?:地址|URL|隧道地址|Tunnel URL)\s*\|\s*`(https?:\/\/[^`]+)`/);
 
   return {
     filePath,
@@ -75,15 +75,18 @@ export function scanDesktopExports(desktopDir = getDefaultDesktopDir()): ParsedD
 
 export function importDesktopExportsIntoStore(
   store: HubStore,
-  desktopDir = getDefaultDesktopDir()
+  desktopDir = getDefaultDesktopDir(),
+  opts: { includeDismissed?: boolean } = {}
 ): ParsedDesktopExport[] {
-  const found = scanDesktopExports(desktopDir);
-  for (const item of found) {
+  const imported: ParsedDesktopExport[] = [];
+  for (const item of scanDesktopExports(desktopDir)) {
+    if (!opts.includeDismissed && store.isDismissed(item.alias)) continue;
     store.upsertServer({
       alias: item.alias,
       hostName: item.ip,
       panelUrl: item.panelUrl,
     });
+    imported.push(item);
   }
-  return found;
+  return imported;
 }

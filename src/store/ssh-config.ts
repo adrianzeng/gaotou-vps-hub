@@ -87,6 +87,81 @@ export function findSshHost(
   return readSshConfig(configPath).find((e) => e.alias === alias);
 }
 
+export interface SshHostRemovalResult {
+  removed: boolean;
+  backupPath?: string;
+  reason?: string;
+}
+
+/**
+ * 从 ~/.ssh/config 里删掉 `Host <alias>` 整段（含紧贴其上的注释），
+ * 否则删掉面板卡片后该别名会继续出现在「尚未纳管」提示里。
+ * 只删独占一个 Host 段的别名；与其他主机共用段时一律不动。
+ */
+export function removeSshHostBlock(
+  alias: string,
+  configPath = getDefaultSshConfigPath()
+): SshHostRemovalResult {
+  if (!isValidAlias(alias)) {
+    throw new Error(`非法 SSH 别名: ${alias}`);
+  }
+  if (!fs.existsSync(configPath)) {
+    return { removed: false, reason: "本机没有 ~/.ssh/config，无需处理" };
+  }
+
+  const raw = fs.readFileSync(configPath, "utf8");
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  const kept: string[] = [];
+  let dropping = false;
+  let found = false;
+  let shared = false;
+
+  for (const line of raw.split(/\r?\n/)) {
+    const bare = line.replace(/#.*$/, "").trim();
+    const hostMatch = bare.match(/^host\s+(.+)$/i);
+
+    if (hostMatch) {
+      const patterns = hostMatch[1].trim().split(/\s+/).filter(Boolean);
+      dropping = patterns.length === 1 && patterns[0] === alias;
+      if (dropping) {
+        found = true;
+        while (kept.length > 0 && /^#/.test(kept[kept.length - 1])) kept.pop();
+        continue;
+      }
+      if (patterns.includes(alias)) shared = true;
+      kept.push(line);
+      continue;
+    }
+
+    if (/^match\s/i.test(bare)) {
+      dropping = false;
+      kept.push(line);
+      continue;
+    }
+
+    if (!dropping) kept.push(line);
+  }
+
+  if (!found) {
+    return {
+      removed: false,
+      reason: shared
+        ? `别名 ${alias} 与其他主机共用同一个 Host 段，为避免误删未做改动`
+        : `~/.ssh/config 里没有找到 Host ${alias} 段`,
+    };
+  }
+
+  const backupPath = `${configPath}.gaotou-bak`;
+  fs.copyFileSync(configPath, backupPath);
+
+  const mode = fs.statSync(configPath).mode;
+  const tmp = `${configPath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, kept.join(eol).replace(/\s+$/, "") + eol, { mode });
+  fs.renameSync(tmp, configPath);
+
+  return { removed: true, backupPath };
+}
+
 export function resolvePortableGitBash(): string | undefined {
   const candidates = [
     process.env.GAOTOU_BASH_PATH,

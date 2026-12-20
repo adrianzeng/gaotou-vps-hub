@@ -3,18 +3,26 @@ import { isValidAlias } from "../store/ssh-config.js";
 import { runSshScript } from "./ssh-exec.js";
 
 // In-memory only: never persisted to disk, never exposed in API/MCP output
-const tokenCache = new Map<string, { token: string; panelUrl: string; expiresAt: number }>();
-const inflightSessions = new Map<string, Promise<{ token: string; panelUrl: string }>>();
+interface CachedXuiSession {
+  token: string;
+  port: number;
+  webPath: string;
+  host: string;
+  panelUrl: string;
+  expiresAt: number;
+}
+const tokenCache = new Map<string, CachedXuiSession>();
+const inflightSessions = new Map<string, Promise<CachedXuiSession>>();
 
 async function resolveXuiSession(
   store: HubStore,
   alias: string
-): Promise<{ token: string; panelUrl: string }> {
+): Promise<CachedXuiSession> {
   if (!isValidAlias(alias)) throw new Error(`非法 SSH 别名: ${alias}`);
 
   const cached = tokenCache.get(alias);
   if (cached && cached.expiresAt > Date.now()) {
-    return { token: cached.token, panelUrl: cached.panelUrl };
+    return cached;
   }
 
   const inflight = inflightSessions.get(alias);
@@ -23,13 +31,17 @@ async function resolveXuiSession(
   const task = (async () => {
     const script = `
 set -euo pipefail
+if [ ! -x /usr/local/x-ui/x-ui ] || [ ! -f /etc/x-ui/x-ui.db ]; then
+  echo "GT_NO_XUI=1"
+  exit 0
+fi
 TOKEN_OUT=$(/usr/local/x-ui/x-ui setting -getApiToken -tokenName gaotou-vps-hub 2>/dev/null || true)
 TOKEN=$(printf '%s' "$TOKEN_OUT" | sed -nE 's/.*apiToken:[[:space:]]*([^[:space:]]+).*/\\1/p' | head -n 1)
 META=$(python3 - <<'PY'
 import json, sqlite3
 c = sqlite3.connect("/etc/x-ui/x-ui.db")
-rows = dict(c.execute("SELECT key, value FROM settings WHERE key IN ('webPort', 'webBasePath')").fetchall())
-print(json.dumps({"port": rows.get("webPort", "53998"), "path": rows.get("webBasePath", "/")}))
+rows = dict(c.execute("SELECT key, value FROM settings WHERE key IN ('webPort', 'webBasePath', 'webListen')").fetchall())
+print(json.dumps({"port": rows.get("webPort", "53998"), "path": rows.get("webBasePath", "/"), "listen": rows.get("webListen", "")}))
 PY
 )
 IP=$(curl -4 -sS --max-time 6 https://api.ipify.org 2>/dev/null || echo "")
@@ -45,32 +57,45 @@ echo "GT_IP=$IP"
     let token = "";
     let metaJson = "{}";
     let ip = "";
+    let noXui = false;
     for (const line of res.stdout.split(/\r?\n/)) {
-      if (line.startsWith("GT_TOKEN=")) token = line.slice("GT_TOKEN=".length).trim();
+      if (line === "GT_NO_XUI=1") noXui = true;
+      else if (line.startsWith("GT_TOKEN=")) token = line.slice("GT_TOKEN=".length).trim();
       else if (line.startsWith("GT_META=")) metaJson = line.slice("GT_META=".length).trim();
       else if (line.startsWith("GT_IP=")) ip = line.slice("GT_IP=".length).trim();
     }
 
-    if (!token) throw new Error("服务器未返回有效的 3x-ui API Token（请确认 3x-ui 已运行）");
+    if (noXui || !token) throw new Error("服务器未返回有效的 3x-ui API Token（请确认 3x-ui 已运行）");
 
-    const meta = JSON.parse(metaJson) as { port?: string; path?: string };
+    const meta = JSON.parse(metaJson) as { port?: string; path?: string; listen?: string };
+    const port = Number(meta.port || "53998") || 53998;
     const srv = store.getServer(alias);
-    const host = srv?.hostName || ip;
+    const host = srv?.hostName || ip || "127.0.0.1";
     let webPath = meta.path || "/";
     if (!webPath.startsWith("/")) webPath = `/${webPath}`;
     if (!webPath.endsWith("/")) webPath = `${webPath}/`;
 
-    const rawPanelUrl = srv?.panelUrl || (host ? `https://${host}:${meta.port || "53998"}${webPath}` : "");
-    if (!rawPanelUrl) throw new Error("无法确定 3x-ui 面板地址");
+    const isLoopback = meta.listen === "127.0.0.1" || meta.listen === "::1";
+    const defaultUrl = isLoopback
+      ? `https://127.0.0.1:${port}${webPath}`
+      : `https://${host}:${port}${webPath}`;
+    const rawPanelUrl = srv?.panelUrl || defaultUrl;
     const panelUrl = rawPanelUrl.endsWith("/") ? rawPanelUrl : `${rawPanelUrl}/`;
 
     if (!srv?.panelUrl) {
-      store.upsertServer({ alias, panelUrl, hostName: host || undefined });
+      store.upsertServer({ alias, panelUrl, hostName: ip || srv?.hostName || undefined });
     }
 
-    const session = { token, panelUrl, expiresAt: Date.now() + 20 * 60_000 };
+    const session: CachedXuiSession = {
+      token,
+      port,
+      webPath,
+      host,
+      panelUrl,
+      expiresAt: Date.now() + 20 * 60_000,
+    };
     tokenCache.set(alias, session);
-    return { token, panelUrl };
+    return session;
   })();
 
   inflightSessions.set(alias, task);
@@ -81,6 +106,86 @@ echo "GT_IP=$IP"
   }
 }
 
+interface XuiBatchRequest {
+  method: "GET" | "POST";
+  endpoint: string;
+  body?: unknown;
+}
+
+async function callXuiBatch(
+  store: HubStore,
+  alias: string,
+  requests: XuiBatchRequest[]
+): Promise<unknown[]> {
+  const session = await resolveXuiSession(store, alias);
+  const reqPayload = Buffer.from(
+    JSON.stringify({
+      port: session.port,
+      basePath: `${session.webPath}panel/api/`,
+      host: session.host,
+      token: session.token,
+      requests,
+    }),
+    "utf8"
+  ).toString("base64");
+
+  const script = `
+set -euo pipefail
+GT_REQ_B64='${reqPayload}' python3 - <<'PY'
+import base64, http.client, json, os, socket, ssl
+
+payload = json.loads(base64.b64decode(os.environ['GT_REQ_B64']).decode('utf-8'))
+ctx = ssl.create_default_context()
+sni = payload.get('host') or '127.0.0.1'
+results = []
+for req in payload['requests']:
+    conn = http.client.HTTPSConnection(sni, int(payload['port']), timeout=12, context=ctx)
+    conn.sock = ctx.wrap_socket(socket.create_connection(('127.0.0.1', int(payload['port'])), timeout=12), server_hostname=sni)
+    try:
+        headers = {'Authorization': 'Bearer ' + payload['token'], 'Accept': 'application/json'}
+        raw_body = None
+        if req.get('body') is not None:
+            raw_body = json.dumps(req['body']).encode('utf-8')
+            headers['Content-Type'] = 'application/json'
+        conn.request(req['method'], payload['basePath'] + req['endpoint'], body=raw_body, headers=headers)
+        r = conn.getresponse()
+        data = r.read().decode('utf-8', 'replace')
+        results.append({
+            'endpoint': req['endpoint'],
+            'status': r.status,
+            'body': json.loads(data) if data.strip().startswith('{') else {'raw': data[:300]},
+        })
+    finally:
+        conn.close()
+print(json.dumps(results))
+PY
+`;
+
+  const res = await runSshScript(alias, script, 30_000);
+  if (res.code !== 0) {
+    throw new Error(`经 SSH 批量调用 3x-ui API 失败（exit ${res.code}）: ${res.stderr.trim()}`);
+  }
+  const line = res.stdout.trim().split(/\r?\n/).filter(Boolean).pop() || "[]";
+  const rows = JSON.parse(line) as Array<{
+    endpoint: string;
+    status: number;
+    body: { success?: boolean; msg?: string; obj?: unknown };
+  }>;
+  return rows.map((row) => {
+    if (row.status === 401 || row.status === 403) {
+      tokenCache.delete(alias);
+      throw new Error(`3x-ui API 鉴权失败（HTTP ${row.status}）`);
+    }
+    if (row.status >= 400) {
+      throw new Error(`3x-ui API ${row.endpoint} 返回 HTTP ${row.status}`);
+    }
+    if (!row.body?.success) {
+      throw new Error(`3x-ui API ${row.endpoint} 失败: ${row.body?.msg || "unknown"}`);
+    }
+    return row.body.obj;
+  });
+}
+
 async function callXuiApi<T>(
   store: HubStore,
   alias: string,
@@ -88,30 +193,8 @@ async function callXuiApi<T>(
   endpoint: string,
   body?: unknown
 ): Promise<T> {
-  const { token, panelUrl } = await resolveXuiSession(store, alias);
-  const res = await fetch(`${panelUrl}panel/api/${endpoint}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(12_000),
-  });
-
-  if (res.status === 401 || res.status === 403) {
-    tokenCache.delete(alias);
-    throw new Error(`3x-ui API 鉴权失败（HTTP ${res.status}）`);
-  }
-  if (!res.ok) {
-    throw new Error(`3x-ui API ${endpoint} 返回 HTTP ${res.status}`);
-  }
-  const payload = (await res.json()) as { success?: boolean; msg?: string; obj?: T };
-  if (!payload.success) {
-    throw new Error(`3x-ui API ${endpoint} 失败: ${payload.msg || "unknown"}`);
-  }
-  return payload.obj as T;
+  const [obj] = await callXuiBatch(store, alias, [{ method, endpoint, body }]);
+  return obj as T;
 }
 
 interface RawXuiInbound {
@@ -317,10 +400,12 @@ export async function fetchXuiLiveSnapshot(
   let inboundsRaw: RawXuiInbound[];
   let statusRaw: RawXuiStatus;
   try {
-    [inboundsRaw, statusRaw] = await Promise.all([
-      callXuiApi<RawXuiInbound[]>(store, alias, "GET", "inbounds/list"),
-      callXuiApi<RawXuiStatus>(store, alias, "GET", "server/status"),
+    const [inb, st] = await callXuiBatch(store, alias, [
+      { method: "GET", endpoint: "inbounds/list" },
+      { method: "GET", endpoint: "server/status" },
     ]);
+    inboundsRaw = inb as RawXuiInbound[];
+    statusRaw = st as RawXuiStatus;
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";
     if (msg.includes("未返回有效的 3x-ui API Token")) {

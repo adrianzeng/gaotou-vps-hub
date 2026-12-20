@@ -89,7 +89,8 @@ XUI_ACTIVE=$(systemctl is-active x-ui 2>/dev/null || echo "inactive")
 IP_FWD=$(sysctl -n net.ipv4.ip_forward 2>/dev/null || echo "0")
 NFT_RULES=$(nft list table ip gaotou_chain 2>/dev/null | grep -c 'dnat to' || echo "0")
 probe_ai() {
-  code=$(curl -4 -sS -o /dev/null -w '%{http_code}' --max-time 6 "$1" 2>/dev/null || echo "000")
+  code=$(curl -4 -sS -o /dev/null -w '%{http_code}' --max-time 6 "$1" 2>/dev/null || true)
+  [ -n "$code" ] || code="000"
   if [ "$code" != "000" ] && [ "$code" != "403" ] && [ "$code" != "451" ]; then echo "1"; else echo "0"; fi
 }
 AI_CLAUDE=$(probe_ai "https://api.anthropic.com/")
@@ -138,12 +139,13 @@ echo "AI_GEMINI=$AI_GEMINI"
       : undefined;
   const srv = store.getServer(alias);
   const isRelay = srv?.role === "relay";
+  const hasChains = store.listChains().some((c) => c.relayAlias === alias);
   const hasXui = kv.XUI_INSTALLED === "1";
   const ipFwdOk = kv.IP_FWD === "1";
   const nftRules = Number.parseInt(kv.NFT_RULES || "0", 10);
   const issues: string[] = [];
 
-  if (isRelay) {
+  if (isRelay && hasChains) {
     if (!ipFwdOk) {
       issues.push("中转机内核转发未开启（net.ipv4.ip_forward=0）");
     }
@@ -169,6 +171,9 @@ echo "AI_GEMINI=$AI_GEMINI"
     passCount = parsed.passCount;
     totalCount = parsed.totalCount;
     issues.push(...parsed.issues);
+    if (parsed.totalCount === 0) {
+      issues.push("verify --full 未返回有效检查项");
+    }
     if (res.code !== 0 && parsed.issues.length === 0) {
       issues.push(res.stderr.trim() || `verify --full 退出码 ${res.code}`);
     }
@@ -177,7 +182,7 @@ echo "AI_GEMINI=$AI_GEMINI"
   let status: HealthStatus = "healthy";
   if (issues.length > 0) {
     const fatal =
-      (isRelay && !ipFwdOk) ||
+      (isRelay && hasChains && !ipFwdOk) ||
       (hasXui && kv.XUI_ACTIVE !== "active") ||
       (deep && (passCount ?? 0) < (totalCount ?? 0));
     status = fatal ? "error" : "warning";
@@ -188,9 +193,11 @@ echo "AI_GEMINI=$AI_GEMINI"
       ? `深度体检 ${passCount}/${totalCount} 通过`
       : status !== "healthy"
         ? issues[0]
-        : isRelay
+        : isRelay && hasChains
           ? `中转机正常（已激活 ${nftRules} 条转发规则${hasXui ? " · 本机直出节点运行中" : ""} · 出口 ${exitIp ?? "未知"}）`
-          : `服务正常（出口 ${exitIp ?? "未知"}）`;
+          : isRelay
+            ? `直出节点正常（无链式转发${hasXui ? " · 本机直出节点运行中" : ""} · 出口 ${exitIp ?? "未知"}）`
+            : `服务正常（出口 ${exitIp ?? "未知"}）`;
 
   const snapshot: HealthSnapshot = {
     status,

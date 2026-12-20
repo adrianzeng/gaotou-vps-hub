@@ -90,7 +90,7 @@ npm run start:web
 
 ---
 
-## 内置 7 个 MCP 工具
+## 内置 8 个 MCP 工具
 
 | 工具名 | 作用 |
 | :--- | :--- |
@@ -101,6 +101,7 @@ npm run start:web
 | `manage_chain` | 创建 / 更新 / 拆除服务端无损转发链路，在中转机托管正规 HTTPS 订阅，多出口时自动合成安全 `Fallback` 合集订阅 |
 | `test_chain` | 分段实测「本机 → 中转入口 → 落地出口」延迟与最终出口 IP，实时同步拓扑图 |
 | `export_client_config` | 将凭据安全导出至本机权限 `600` 的桌面文件（MCP 仅返回文件路径，绝不回显明文） |
+| `export_incident_window` | 按时间窗只读导出 Komari 探针时序指标与目标节点 Xray/3x-ui 脱敏日志切片 |
 
 ---
 
