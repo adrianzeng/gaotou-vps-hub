@@ -18,6 +18,9 @@
 4. **外网出口验真与团队分享泄露风险**：开着客户端以为走了海外纯净住宅 IP，实际上规则漏配或断线回了本地直连；截图给同事或社群交流时又容易把真实服务器 IP 暴露出去。
 
 **Gaotou VPS Hub 的核心理念：AI 通过 MCP 动手干活，人类看可视化面板掌握全局。**
+<img width="1288" height="914" alt="image" src="https://github.com/user-attachments/assets/2cde31fd-c040-4e5f-8e02-f4cee0e1e0e1" />
+<img width="1275" height="433" alt="image" src="https://github.com/user-attachments/assets/91d29b0d-4e2e-47ed-8f72-07f0fe84b0bf" />
+
 
 ---
 
